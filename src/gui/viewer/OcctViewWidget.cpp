@@ -13,12 +13,49 @@
 #include <Poly_Array1OfTriangle.hxx>
 #include <Poly_Triangle.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <Standard_Failure.hxx>
 
 #ifdef _WIN32
 #include <WNT_Window.hxx>
 #endif
 
+#include <QPainter>
+#include "core/common/Logger.h"
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+// SEH wrapper for OCCT OpenGL calls that can cause access violations
+static bool safeRedraw(const Handle(V3d_View)& view) {
+    __try {
+        view->Redraw();
+        return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+#else
+static bool safeRedraw(const Handle(V3d_View)& view) {
+    view->Redraw();
+    return true;
+}
+#endif
+
 namespace m2c::gui {
+
+// Shared graphic driver — one instance for the whole application
+static Handle(OpenGl_GraphicDriver) s_graphicDriver;
+
+static Handle(OpenGl_GraphicDriver) getGraphicDriver() {
+    if (s_graphicDriver.IsNull()) {
+        Handle(Aspect_DisplayConnection) displayConnection = new Aspect_DisplayConnection();
+        s_graphicDriver = new OpenGl_GraphicDriver(displayConnection, Standard_False);
+    }
+    return s_graphicDriver;
+}
 
 OcctViewWidget::OcctViewWidget(QWidget* parent)
     : QWidget(parent)
@@ -31,6 +68,9 @@ OcctViewWidget::OcctViewWidget(QWidget* parent)
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
     setMinimumSize(200, 200);
+
+    // Force creation of the native window handle immediately
+    winId();
 }
 
 OcctViewWidget::~OcctViewWidget() {
@@ -40,39 +80,44 @@ OcctViewWidget::~OcctViewWidget() {
 }
 
 void OcctViewWidget::initViewer() {
-    if (m_initialized) return;
+    if (m_initialized || m_initFailed) return;
 
-    // Create graphic driver
-    Handle(Aspect_DisplayConnection) displayConnection = new Aspect_DisplayConnection();
-    Handle(OpenGl_GraphicDriver) graphicDriver = new OpenGl_GraphicDriver(displayConnection);
+    try {
+        // Get or create the shared graphic driver
+        Handle(OpenGl_GraphicDriver) graphicDriver = getGraphicDriver();
 
-    // Create viewer
-    m_viewer = new V3d_Viewer(graphicDriver);
-    m_viewer->SetDefaultLights();
-    m_viewer->SetLightOn();
-    m_viewer->SetDefaultTypeOfView(V3d_PERSPECTIVE);
+        // Create viewer
+        m_viewer = new V3d_Viewer(graphicDriver);
+        m_viewer->SetDefaultLights();
+        m_viewer->SetLightOn();
+        m_viewer->SetDefaultTypeOfView(V3d_PERSPECTIVE);
 
-    // Add lights
-    Handle(V3d_AmbientLight) ambientLight = new V3d_AmbientLight();
-    ambientLight->SetIntensity(0.3f);
-    m_viewer->AddLight(ambientLight);
+        // Create AIS context
+        m_aisContext = new AIS_InteractiveContext(m_viewer);
+        m_aisContext->SetDisplayMode(AIS_Shaded, Standard_True);
+        m_aisContext->SetAutoActivateSelection(true);
 
-    Handle(V3d_DirectionalLight) dirLight = new V3d_DirectionalLight(
-        V3d_Zneg, Quantity_NOC_WHITE, Standard_True);
-    m_viewer->AddLight(dirLight);
-    m_viewer->SetLightOn(dirLight);
+        // Set up default drawer
+        Handle(Prs3d_Drawer) drawer = m_aisContext->DefaultDrawer();
+        drawer->SetFaceBoundaryDraw(true);
 
-    // Create AIS context
-    m_aisContext = new AIS_InteractiveContext(m_viewer);
-    m_aisContext->SetDisplayMode(AIS_Shaded, Standard_True);
-    m_aisContext->SetAutoActivateSelection(true);
+        initWindow();
+        m_initialized = true;
+        M2C_LOG_INFO("OCCT viewer initialized successfully");
 
-    // Set up default drawer
-    Handle(Prs3d_Drawer) drawer = m_aisContext->DefaultDrawer();
-    drawer->SetFaceBoundaryDraw(true);
-
-    initWindow();
-    m_initialized = true;
+    } catch (const Standard_Failure& e) {
+        M2C_LOG_ERROR("OCCT viewer init failed: {}", e.GetMessageString());
+        m_initFailed = true;
+        setAttribute(Qt::WA_PaintOnScreen, false);
+    } catch (const std::exception& e) {
+        M2C_LOG_ERROR("Viewer init exception: {}", e.what());
+        m_initFailed = true;
+        setAttribute(Qt::WA_PaintOnScreen, false);
+    } catch (...) {
+        M2C_LOG_ERROR("Viewer init: unknown exception");
+        m_initFailed = true;
+        setAttribute(Qt::WA_PaintOnScreen, false);
+    }
 }
 
 void OcctViewWidget::initWindow() {
@@ -80,8 +125,16 @@ void OcctViewWidget::initWindow() {
     m_view = m_viewer->CreateView();
 
 #ifdef _WIN32
+    // Ensure we have a valid native window handle
+    WId hwnd = winId();
+    if (hwnd == 0) {
+        M2C_LOG_ERROR("Cannot create OCCT window: invalid native window handle");
+        m_initFailed = true;
+        return;
+    }
+
     Handle(WNT_Window) wntWindow = new WNT_Window(
-        reinterpret_cast<Aspect_Handle>(winId()));
+        reinterpret_cast<Aspect_Handle>(hwnd));
     m_view->SetWindow(wntWindow);
     if (!wntWindow->IsMapped()) {
         wntWindow->Map();
@@ -102,11 +155,26 @@ void OcctViewWidget::initWindow() {
 }
 
 void OcctViewWidget::paintEvent(QPaintEvent*) {
-    if (!m_initialized) {
+    if (!m_initialized && !m_initFailed) {
         initViewer();
     }
-    if (!m_view.IsNull()) {
-        m_view->Redraw();
+    if (m_initialized && !m_view.IsNull()) {
+        if (!safeRedraw(m_view)) {
+            M2C_LOG_ERROR("OCCT Redraw crashed (access violation) - disabling viewer");
+            m_initFailed = true;
+            m_initialized = false;
+            m_view.Nullify();
+            m_aisContext.Nullify();
+            m_viewer.Nullify();
+            setAttribute(Qt::WA_PaintOnScreen, false);
+            update();
+        }
+    } else if (m_initFailed) {
+        // Draw a fallback message
+        QPainter painter(this);
+        painter.fillRect(rect(), QColor(43, 43, 43));
+        painter.setPen(QColor(150, 150, 150));
+        painter.drawText(rect(), Qt::AlignCenter, "3D Viewer\n(OpenGL unavailable)");
     }
 }
 
@@ -119,6 +187,12 @@ void OcctViewWidget::resizeEvent(QResizeEvent*) {
 void OcctViewWidget::mousePressEvent(QMouseEvent* event) {
     m_lastMousePos = event->pos();
     m_mouseButtons = event->buttons();
+
+    if (event->buttons() & Qt::MiddleButton) {
+        if (!m_view.IsNull()) {
+            m_view->StartRotation(event->pos().x(), event->pos().y());
+        }
+    }
 }
 
 void OcctViewWidget::mouseReleaseEvent(QMouseEvent* event) {
@@ -150,12 +224,6 @@ void OcctViewWidget::mouseMoveEvent(QMouseEvent* event) {
         // Highlighting
         if (!m_aisContext.IsNull()) {
             m_aisContext->MoveTo(event->pos().x(), event->pos().y(), m_view, true);
-        }
-    }
-
-    if (m_mouseButtons & Qt::MiddleButton) {
-        if (!m_view.IsNull()) {
-            m_view->StartRotation(event->pos().x(), event->pos().y());
         }
     }
 
@@ -251,8 +319,6 @@ void OcctViewWidget::displayMesh(const m2c::MeshData& mesh,
                 colorIndices->SetValue(i + 1, 0x808080);
             }
         }
-        // Note: AIS_Triangulation color support depends on OCCT version
-        // This is a simplified approach; full coloring may require custom AIS object
     }
 
     m_aisContext->Display(aisTri, true);

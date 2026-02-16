@@ -5,7 +5,6 @@
 #include <QWheelEvent>
 
 #include <AIS_InteractiveContext.hxx>
-#include <AIS_ViewController.hxx>
 #include <V3d_View.hxx>
 #include <V3d_Viewer.hxx>
 #include <Aspect_NeutralWindow.hxx>
@@ -15,7 +14,7 @@
 
 namespace m2c::gui {
 
-class OcctViewWidget : public QWidget, protected AIS_ViewController {
+class OcctViewWidget : public QWidget {
     Q_OBJECT
 public:
     explicit OcctViewWidget(QWidget* parent = nullptr);
@@ -57,6 +56,7 @@ private:
     Handle(Aspect_NeutralWindow) m_window;
 
     bool m_initialized = false;
+    bool m_initFailed = false;
 
     // Mouse interaction state
     QPoint m_lastMousePos;

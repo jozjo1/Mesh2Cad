@@ -97,20 +97,20 @@ void MainWindow::setupMenuBar() {
 
     viewMenu->addSeparator();
     viewMenu->addAction("Front", this, [this]() {
-        m_dualView->meshView()->setViewDirection(V3d_Yneg);
-        m_dualView->cadView()->setViewDirection(V3d_Yneg);
+        if (m_dualView->meshView()) m_dualView->meshView()->setViewDirection(V3d_Yneg);
+        if (m_dualView->cadView()) m_dualView->cadView()->setViewDirection(V3d_Yneg);
     });
     viewMenu->addAction("Back", this, [this]() {
-        m_dualView->meshView()->setViewDirection(V3d_Ypos);
-        m_dualView->cadView()->setViewDirection(V3d_Ypos);
+        if (m_dualView->meshView()) m_dualView->meshView()->setViewDirection(V3d_Ypos);
+        if (m_dualView->cadView()) m_dualView->cadView()->setViewDirection(V3d_Ypos);
     });
     viewMenu->addAction("Top", this, [this]() {
-        m_dualView->meshView()->setViewDirection(V3d_Zpos);
-        m_dualView->cadView()->setViewDirection(V3d_Zpos);
+        if (m_dualView->meshView()) m_dualView->meshView()->setViewDirection(V3d_Zpos);
+        if (m_dualView->cadView()) m_dualView->cadView()->setViewDirection(V3d_Zpos);
     });
     viewMenu->addAction("Isometric", this, [this]() {
-        m_dualView->meshView()->setViewDirection(V3d_XposYnegZpos);
-        m_dualView->cadView()->setViewDirection(V3d_XposYnegZpos);
+        if (m_dualView->meshView()) m_dualView->meshView()->setViewDirection(V3d_XposYnegZpos);
+        if (m_dualView->cadView()) m_dualView->cadView()->setViewDirection(V3d_XposYnegZpos);
     });
 
     // Processing menu
@@ -249,9 +249,11 @@ void MainWindow::onImportFinished(std::shared_ptr<m2c::MeshData> mesh) {
         static_cast<int>(mesh->faceCount()),
         QString::fromStdString(mesh->sourceFormat));
 
-    // Display mesh in viewer
-    m_dualView->meshView()->clearAll();
-    m_dualView->meshView()->displayMesh(*mesh);
+    // Display mesh in viewer (if viewer is available)
+    if (m_dualView->meshView()) {
+        m_dualView->meshView()->clearAll();
+        m_dualView->meshView()->displayMesh(*mesh);
+    }
 
     logMessage(QString("Imported: %1 vertices, %2 faces")
         .arg(mesh->vertexCount()).arg(mesh->faceCount()));
@@ -360,8 +362,10 @@ void MainWindow::updateViewsAfterStage(m2c::PipelineStageId stage) {
         case m2c::PipelineStageId::Segment:
             // Update mesh view with segmentation colors
             if (ctx.mesh && ctx.segmentation) {
-                m_dualView->meshView()->clearAll();
-                m_dualView->meshView()->displayMesh(*ctx.mesh, ctx.segmentation.get());
+                if (m_dualView->meshView()) {
+                    m_dualView->meshView()->clearAll();
+                    m_dualView->meshView()->displayMesh(*ctx.mesh, ctx.segmentation.get());
+                }
                 m_segPanel->setRegionCount(ctx.segmentation->regionCount());
             }
             break;
@@ -370,8 +374,10 @@ void MainWindow::updateViewsAfterStage(m2c::PipelineStageId stage) {
         case m2c::PipelineStageId::BuildBRep:
             // Display CAD result
             if (!ctx.solidShape.IsNull()) {
-                m_dualView->cadView()->clearAll();
-                m_dualView->cadView()->displayShape(ctx.solidShape);
+                if (m_dualView->cadView()) {
+                    m_dualView->cadView()->clearAll();
+                    m_dualView->cadView()->displayShape(ctx.solidShape);
+                }
                 m_dualView->syncViews();
             }
             break;
