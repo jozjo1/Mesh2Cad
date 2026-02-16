@@ -2,6 +2,11 @@
 #include "common/Logger.h"
 #include <cmath>
 #include <unordered_set>
+#include <limits>
+
+#ifdef M2C_HAS_OPENMP
+#include <omp.h>
+#endif
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -40,6 +45,7 @@ void MeshAnalyzer::computeVertexNormals(MeshData& mesh) {
     mesh.normals.assign(mesh.vertexCount(), Vec3f::Zero());
 
     // Area-weighted face normal accumulation
+    // Note: Not parallelized due to race conditions on shared vertex normals
     for (Index fi = 0; fi < static_cast<Index>(mesh.faceCount()); ++fi) {
         const auto& f = mesh.faces[fi];
         Vec3f ab = mesh.vertices[f.v[1]] - mesh.vertices[f.v[0]];
@@ -51,11 +57,15 @@ void MeshAnalyzer::computeVertexNormals(MeshData& mesh) {
         mesh.normals[f.v[2]] += fn;
     }
 
-    // Normalize
-    for (auto& n : mesh.normals) {
-        float len = n.norm();
-        if (len > 1e-12f) n /= len;
-        else n = Vec3f::UnitZ();
+    // Normalize — parallelizable since each vertex is independent
+    const size_t nv = mesh.normals.size();
+#ifdef M2C_HAS_OPENMP
+    #pragma omp parallel for schedule(static)
+#endif
+    for (int i = 0; i < static_cast<int>(nv); ++i) {
+        float len = mesh.normals[i].norm();
+        if (len > 1e-12f) mesh.normals[i] /= len;
+        else mesh.normals[i] = Vec3f::UnitZ();
     }
 }
 
@@ -70,7 +80,11 @@ void MeshAnalyzer::computeCurvature(MeshData& mesh, int neighborRings) {
 
     // Discrete Gaussian curvature via angle deficit
     // Discrete mean curvature via cotangent Laplacian
-    for (Index vi = 0; vi < static_cast<Index>(nv); ++vi) {
+    // Each vertex is independent — parallelize with OpenMP
+#ifdef M2C_HAS_OPENMP
+    #pragma omp parallel for schedule(dynamic, 1024)
+#endif
+    for (int vi = 0; vi < static_cast<int>(nv); ++vi) {
         const auto& adjacentFaces = mesh.vertexFaces[vi];
         if (adjacentFaces.empty()) continue;
 
@@ -84,7 +98,7 @@ void MeshAnalyzer::computeCurvature(MeshData& mesh, int neighborRings) {
             // Find which vertex in this face is 'vi'
             int localIdx = -1;
             for (int j = 0; j < 3; ++j) {
-                if (f.v[j] == vi) { localIdx = j; break; }
+                if (f.v[j] == static_cast<Index>(vi)) { localIdx = j; break; }
             }
             if (localIdx < 0) continue;
 
@@ -153,14 +167,47 @@ void MeshAnalyzer::computeCurvature(MeshData& mesh, int neighborRings) {
 }
 
 void MeshAnalyzer::detectFeatureEdges(MeshData& mesh, float angleDegrees) {
-    mesh.featureEdges.clear();
     float threshold = angleDegrees * static_cast<float>(M_PI) / 180.0f;
     constexpr Index NONE = std::numeric_limits<Index>::max();
 
+    // Collect feature edges in parallel using thread-local vectors
+#ifdef M2C_HAS_OPENMP
+    const int nf = static_cast<int>(mesh.faceCount());
+    std::vector<std::vector<std::pair<Index, Index>>> threadEdges;
+
+    #pragma omp parallel
+    {
+        int tid = omp_get_thread_num();
+        #pragma omp single
+        threadEdges.resize(omp_get_num_threads());
+
+        auto& localEdges = threadEdges[tid];
+
+        #pragma omp for schedule(static)
+        for (int fi = 0; fi < nf; ++fi) {
+            for (int e = 0; e < 3; ++e) {
+                Index ni = mesh.faceNeighbors[fi][e];
+                if (ni == NONE || ni < static_cast<Index>(fi)) continue;
+
+                float angle = mesh.dihedralAngle(fi, ni);
+                if (angle > threshold) {
+                    localEdges.push_back({static_cast<Index>(fi), ni});
+                }
+            }
+        }
+    }
+
+    // Merge thread-local results
+    mesh.featureEdges.clear();
+    for (auto& edges : threadEdges) {
+        mesh.featureEdges.insert(mesh.featureEdges.end(), edges.begin(), edges.end());
+    }
+#else
+    mesh.featureEdges.clear();
     for (Index fi = 0; fi < static_cast<Index>(mesh.faceCount()); ++fi) {
         for (int e = 0; e < 3; ++e) {
             Index ni = mesh.faceNeighbors[fi][e];
-            if (ni == NONE || ni < fi) continue;  // Process each edge once
+            if (ni == NONE || ni < fi) continue;
 
             float angle = mesh.dihedralAngle(fi, ni);
             if (angle > threshold) {
@@ -168,6 +215,7 @@ void MeshAnalyzer::detectFeatureEdges(MeshData& mesh, float angleDegrees) {
             }
         }
     }
+#endif
 }
 
 } // namespace m2c

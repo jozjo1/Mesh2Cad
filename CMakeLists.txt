@@ -34,6 +34,7 @@ find_package(OpenCASCADE CONFIG REQUIRED)
 find_package(assimp CONFIG REQUIRED)
 find_package(Eigen3 CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
+find_package(OpenMP)
 
 if(M2C_USE_PCL)
     find_package(PCL CONFIG REQUIRED COMPONENTS common sample_consensus segmentation

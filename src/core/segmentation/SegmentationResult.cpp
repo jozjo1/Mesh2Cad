@@ -2,7 +2,9 @@
 #include <algorithm>
 #include <cmath>
 #include <unordered_set>
+#include <unordered_map>
 #include <limits>
+#include <set>
 
 namespace m2c {
 
@@ -15,8 +17,8 @@ void SegmentationResult::mergeRegions(int regionA, int regionB) {
     auto& rA = regions[regionA];
     auto& rB = regions[regionB];
 
+    rA.faceIndices.insert(rA.faceIndices.end(), rB.faceIndices.begin(), rB.faceIndices.end());
     for (Index fi : rB.faceIndices) {
-        rA.faceIndices.insert(fi);
         faceRegionMap[fi] = regionA;
     }
 
@@ -37,16 +39,24 @@ void SegmentationResult::mergeRegions(int regionA, int regionB) {
     recomputeAdjacency();
 }
 
-void SegmentationResult::splitRegion(int regionId, const std::set<Index>& facesForNewRegion) {
+void SegmentationResult::splitRegion(int regionId, const std::vector<Index>& facesForNewRegion) {
     if (regionId < 0 || regionId >= regionCount()) return;
 
     FaceRegion newRegion;
     newRegion.regionId = regionCount();
     newRegion.faceIndices = facesForNewRegion;
 
+    // Build a set for O(1) lookup of faces to remove
+    std::unordered_set<Index> facesToRemove(facesForNewRegion.begin(), facesForNewRegion.end());
+
     auto& oldRegion = regions[regionId];
+    // Remove faces from old region using erase-remove pattern
+    oldRegion.faceIndices.erase(
+        std::remove_if(oldRegion.faceIndices.begin(), oldRegion.faceIndices.end(),
+            [&facesToRemove](Index fi) { return facesToRemove.count(fi) > 0; }),
+        oldRegion.faceIndices.end());
+
     for (Index fi : facesForNewRegion) {
-        oldRegion.faceIndices.erase(fi);
         faceRegionMap[fi] = newRegion.regionId;
     }
 
@@ -55,34 +65,41 @@ void SegmentationResult::splitRegion(int regionId, const std::set<Index>& facesF
     recomputeAdjacency();
 }
 
-void SegmentationResult::reassignFaces(const std::set<Index>& faces, int targetRegionId) {
+void SegmentationResult::reassignFaces(const std::vector<Index>& faces, int targetRegionId) {
     if (targetRegionId < 0 || targetRegionId >= regionCount()) return;
+
+    // Build set of faces being reassigned for O(1) lookup
+    std::unordered_set<Index> faceSet(faces.begin(), faces.end());
 
     for (Index fi : faces) {
         int oldRegion = faceRegionMap[fi];
         if (oldRegion >= 0 && oldRegion < regionCount()) {
-            regions[oldRegion].faceIndices.erase(fi);
+            // Remove from old region using erase-remove
+            auto& oldFaces = regions[oldRegion].faceIndices;
+            oldFaces.erase(
+                std::remove(oldFaces.begin(), oldFaces.end(), fi),
+                oldFaces.end());
         }
-        regions[targetRegionId].faceIndices.insert(fi);
+        regions[targetRegionId].faceIndices.push_back(fi);
         faceRegionMap[fi] = targetRegionId;
     }
 
-    // Remove empty regions
+    // Remove empty regions - record old IDs for remapping
     regions.erase(
         std::remove_if(regions.begin(), regions.end(),
             [](const FaceRegion& r) { return r.faceIndices.empty(); }),
         regions.end());
 
-    // Reindex
+    // Reindex with O(n) approach using faceRegionMap directly
+    std::unordered_map<int, int> idMap;
     for (int i = 0; i < regionCount(); ++i) {
+        idMap[regions[i].regionId] = i;
         regions[i].regionId = i;
     }
     for (auto& rid : faceRegionMap) {
-        for (int i = 0; i < regionCount(); ++i) {
-            if (regions[i].faceIndices.count(static_cast<Index>(&rid - faceRegionMap.data()))) {
-                rid = i;
-                break;
-            }
+        if (rid >= 0) {
+            auto it = idMap.find(rid);
+            if (it != idMap.end()) rid = it->second;
         }
     }
 }

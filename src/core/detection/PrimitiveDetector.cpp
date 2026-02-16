@@ -3,9 +3,24 @@
 #include <random>
 #include <cmath>
 #include <algorithm>
+#include <unordered_set>
 #include <Eigen/Dense>
 
+#ifdef M2C_HAS_OPENMP
+#include <omp.h>
+#endif
+
 namespace m2c {
+
+// Adaptive RANSAC: compute required iterations for a given confidence level.
+// N = log(1 - p) / log(1 - w^s) where p=confidence, w=inlierRatio, s=sampleSize
+static int adaptiveRansacLimit(float inlierRatio, int sampleSize, double confidence = 0.99) {
+    double w = std::max(0.01, static_cast<double>(inlierRatio));
+    double denom = std::log(1.0 - std::pow(w, sampleSize));
+    if (std::abs(denom) < 1e-15) return 1;  // Perfect fit
+    double n = std::log(1.0 - confidence) / denom;
+    return std::max(1, static_cast<int>(std::ceil(n)));
+}
 
 Result<std::vector<ShapeCandidate>> PrimitiveDetector::detect(
     const MeshData& mesh,
@@ -13,40 +28,41 @@ Result<std::vector<ShapeCandidate>> PrimitiveDetector::detect(
     const DetectionConfig& config,
     ProgressReporter* progress)
 {
-    std::vector<ShapeCandidate> results;
     int totalRegions = segmentation.regionCount();
+    std::vector<ShapeCandidate> results(totalRegions);
 
+    // Parallelize region processing — each region is independent
+#ifdef M2C_HAS_OPENMP
+    #pragma omp parallel for schedule(dynamic)
+#endif
     for (int ri = 0; ri < totalRegions; ++ri) {
         const auto& region = segmentation.regions[ri];
 
-        if (progress) {
-            progress->report(static_cast<float>(ri) / totalRegions,
-                "Detecting primitives in region " + std::to_string(ri));
-        }
-
-        // Extract points and normals from region
-        std::vector<Vec3d> points;
-        std::vector<Vec3d> normals;
-        std::vector<Index> faceList(region.faceIndices.begin(), region.faceIndices.end());
-
-        for (Index fi : faceList) {
+        // Extract unique points and normals from region (deduplicated)
+        std::unordered_set<Index> vertexSet;
+        for (Index fi : region.faceIndices) {
             const auto& f = mesh.faces[fi];
             for (int j = 0; j < 3; ++j) {
-                points.push_back(mesh.vertices[f.v[j]].cast<double>());
-                if (mesh.hasNormals()) {
-                    normals.push_back(mesh.normals[f.v[j]].cast<double>());
-                }
+                vertexSet.insert(f.v[j]);
             }
         }
 
-        // Remove duplicate points (vertices shared between faces)
-        // Simple: just use all, RANSAC handles redundancy fine
+        std::vector<Vec3d> points;
+        std::vector<Vec3d> normals;
+        points.reserve(vertexSet.size());
+        normals.reserve(vertexSet.size());
+        for (Index vi : vertexSet) {
+            points.push_back(mesh.vertices[vi].cast<double>());
+            if (mesh.hasNormals()) {
+                normals.push_back(mesh.normals[vi].cast<double>());
+            }
+        }
 
         if (points.size() < 3) {
             ShapeCandidate candidate;
             candidate.regionId = ri;
             candidate.type = SurfaceType::Freeform;
-            results.push_back(candidate);
+            results[ri] = candidate;
             continue;
         }
 
@@ -89,17 +105,18 @@ Result<std::vector<ShapeCandidate>> PrimitiveDetector::detect(
             ShapeCandidate candidate;
             candidate.regionId = ri;
             candidate.type = SurfaceType::Freeform;
-            results.push_back(candidate);
+            results[ri] = candidate;
             M2C_LOG_DEBUG("Region {}: Freeform (no primitive matched)", ri);
         } else {
             auto best = selectBestCandidate(candidates, static_cast<int>(points.size()));
             best.regionId = ri;
-            results.push_back(best);
+            results[ri] = best;
             M2C_LOG_INFO("Region {}: {} (inlier={:.1f}%, RMS={:.4f})",
                 ri, surfaceTypeName(best.type), best.inlierRatio * 100.0f, best.rmsError);
         }
     }
 
+    // Report progress after parallel loop (can't do per-iteration in parallel safely)
     if (progress) progress->report(1.0f, "Detection complete");
     return Result<std::vector<ShapeCandidate>>::success(results);
 }
@@ -139,6 +156,10 @@ ShapeCandidate PrimitiveDetector::detectPlane(
         if (ratio > best.inlierRatio) {
             best.inlierRatio = ratio;
             best.params = PlaneParams{points[i0], normal};
+
+            // Adaptive RANSAC: check if we have enough iterations
+            int required = adaptiveRansacLimit(best.inlierRatio, 3);
+            if (iter >= required) break;
         }
 
         // Early termination if very good fit
@@ -222,6 +243,9 @@ ShapeCandidate PrimitiveDetector::detectSphere(
         if (ratio > best.inlierRatio) {
             best.inlierRatio = ratio;
             best.params = SphereParams{center, radius};
+
+            int required = adaptiveRansacLimit(best.inlierRatio, 4);
+            if (iter >= required) break;
         }
 
         if (best.inlierRatio > 0.99f) break;
@@ -300,6 +324,9 @@ ShapeCandidate PrimitiveDetector::detectCylinder(
         if (ratio > best.inlierRatio) {
             best.inlierRatio = ratio;
             best.params = CylinderParams{axisPoint, axisDir, radius};
+
+            int required = adaptiveRansacLimit(best.inlierRatio, 2);
+            if (iter >= required) break;
         }
 
         if (best.inlierRatio > 0.99f) break;
@@ -374,6 +401,9 @@ ShapeCandidate PrimitiveDetector::detectCone(
         if (ratio > best.inlierRatio) {
             best.inlierRatio = ratio;
             best.params = ConeParams{apex, axisDir, halfAngle};
+
+            int required = adaptiveRansacLimit(best.inlierRatio, 3);
+            if (iter >= required) break;
         }
 
         if (best.inlierRatio > 0.99f) break;

@@ -45,6 +45,11 @@ target_link_libraries(mesh2cad_core
         spdlog::spdlog
 )
 
+if(OpenMP_CXX_FOUND)
+    target_link_libraries(mesh2cad_core PUBLIC OpenMP::OpenMP_CXX)
+    target_compile_definitions(mesh2cad_core PUBLIC M2C_HAS_OPENMP)
+endif()
+
 if(M2C_USE_PCL)
     target_link_libraries(mesh2cad_core PUBLIC ${PCL_LIBRARIES})
     target_include_directories(mesh2cad_core PUBLIC ${PCL_INCLUDE_DIRS})

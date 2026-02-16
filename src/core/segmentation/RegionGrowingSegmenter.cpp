@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 #include <numeric>
+#include <unordered_map>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -54,7 +55,14 @@ Result<std::shared_ptr<SegmentationResult>> RegionGrowingSegmenter::segment(
     std::sort(sortedFaces.begin(), sortedFaces.end(),
         [&](Index a, Index b) { return faceCurvature[a] < faceCurvature[b]; });
 
+    // Precompute face normals to avoid recomputing in inner loop
+    std::vector<Vec3f> faceNormals(nf);
+    for (Index fi = 0; fi < static_cast<Index>(nf); ++fi) {
+        faceNormals[fi] = mesh.faceNormal(fi);
+    }
+
     int nextRegionId = 0;
+    size_t assignedFaces = 0;  // Incremental counter for progress
 
     // Region growing
     for (Index seedIdx : sortedFaces) {
@@ -68,7 +76,7 @@ Result<std::shared_ptr<SegmentationResult>> RegionGrowingSegmenter::segment(
         std::queue<Index> queue;
         queue.push(seedIdx);
         result->faceRegionMap[seedIdx] = nextRegionId;
-        region.faceIndices.insert(seedIdx);
+        region.faceIndices.push_back(seedIdx);
 
         while (!queue.empty()) {
             Index current = queue.front();
@@ -84,13 +92,14 @@ Result<std::shared_ptr<SegmentationResult>> RegionGrowingSegmenter::segment(
                 float curvDiff = std::abs(faceCurvature[neighbor] - faceCurvature[current]);
                 if (curvDiff > config.maxCurvatureDiff) continue;
 
-                // Check dihedral angle
-                float dihedral = mesh.dihedralAngle(current, neighbor);
+                // Check dihedral angle (using cached normals)
+                float dotN = std::clamp(faceNormals[current].dot(faceNormals[neighbor]), -1.0f, 1.0f);
+                float dihedral = std::acos(dotN);
                 if (dihedral > maxAngleRad) continue;
 
                 // Accept this face into the region
                 result->faceRegionMap[neighbor] = nextRegionId;
-                region.faceIndices.insert(neighbor);
+                region.faceIndices.push_back(neighbor);
                 queue.push(neighbor);
             }
         }
@@ -105,16 +114,12 @@ Result<std::shared_ptr<SegmentationResult>> RegionGrowingSegmenter::segment(
         region.averageCurvature = static_cast<float>(curvSum / region.faceIndices.size());
         region.label = "Region " + std::to_string(nextRegionId);
 
+        assignedFaces += region.faceIndices.size();
         result->regions.push_back(std::move(region));
         ++nextRegionId;
 
         if (progress) {
-            // Count assigned faces
-            size_t assigned = 0;
-            for (int r : result->faceRegionMap) {
-                if (r >= 0) ++assigned;
-            }
-            progress->report(static_cast<float>(assigned) / nf,
+            progress->report(static_cast<float>(assignedFaces) / nf,
                 "Segmenting... " + std::to_string(nextRegionId) + " regions");
         }
     }
@@ -180,7 +185,7 @@ void RegionGrowingSegmenter::mergeSmallRegions(
                 // Move faces from ri to bestNeighbor
                 auto& target = result.regions[bestNeighbor];
                 for (Index fi : region.faceIndices) {
-                    target.faceIndices.insert(fi);
+                    target.faceIndices.push_back(fi);
                     result.faceRegionMap[fi] = bestNeighbor;
                 }
                 target.area += region.area;
@@ -190,23 +195,31 @@ void RegionGrowingSegmenter::mergeSmallRegions(
             }
         }
 
-        // Remove empty regions
+        // Remove empty regions — first record old IDs for remapping
+        // Build old regionId → new index mapping
+        std::vector<int> oldIds;
+        oldIds.reserve(result.regionCount());
+        for (const auto& r : result.regions) {
+            oldIds.push_back(r.regionId);
+        }
+
         result.regions.erase(
             std::remove_if(result.regions.begin(), result.regions.end(),
                 [](const FaceRegion& r) { return r.faceIndices.empty(); }),
             result.regions.end());
 
-        // Reindex
+        // Build old→new mapping and reindex regions
+        std::unordered_map<int, int> idMap;
         for (int i = 0; i < result.regionCount(); ++i) {
+            idMap[result.regions[i].regionId] = i;
             result.regions[i].regionId = i;
         }
-        for (size_t fi = 0; fi < result.faceRegionMap.size(); ++fi) {
-            int oldId = result.faceRegionMap[fi];
-            for (int i = 0; i < result.regionCount(); ++i) {
-                if (result.regions[i].faceIndices.count(static_cast<Index>(fi))) {
-                    result.faceRegionMap[fi] = i;
-                    break;
-                }
+
+        // O(n) remap of faceRegionMap
+        for (auto& rid : result.faceRegionMap) {
+            if (rid >= 0) {
+                auto it = idMap.find(rid);
+                if (it != idMap.end()) rid = it->second;
             }
         }
     }
