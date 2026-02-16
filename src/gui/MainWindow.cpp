@@ -6,6 +6,7 @@
 #include <QStatusBar>
 #include <QMessageBox>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QApplication>
 
 #include "core/common/Logger.h"
@@ -234,13 +235,23 @@ void MainWindow::setupConnections() {
 
 void MainWindow::onImportRequested(const QString& filePath) {
     logMessage("Importing: " + filePath);
-    statusBar()->showMessage("Importing...");
+
+    // Show file size so user knows why large files take a while
+    QFileInfo fi(filePath);
+    double sizeMB = fi.size() / (1024.0 * 1024.0);
+    QString sizeStr = sizeMB >= 1.0 ? QString::number(sizeMB, 'f', 1) + " MB"
+                                    : QString::number(fi.size() / 1024.0, 'f', 0) + " KB";
+    statusBar()->showMessage(QString("Importing %1 (%2)...").arg(fi.fileName()).arg(sizeStr));
+
+    m_importPanel->setImporting(true);
     QMetaObject::invokeMethod(m_importWorker, "importFile",
                                Qt::QueuedConnection,
                                Q_ARG(QString, filePath));
 }
 
 void MainWindow::onImportFinished(std::shared_ptr<m2c::MeshData> mesh) {
+    m_importPanel->setImporting(false);
+
     m_pipeline.context().mesh = mesh;
     m_pipeline.context().config.inputPath = mesh->sourcePath;
 
@@ -261,6 +272,7 @@ void MainWindow::onImportFinished(std::shared_ptr<m2c::MeshData> mesh) {
 }
 
 void MainWindow::onImportFailed(const QString& error) {
+    m_importPanel->setImporting(false);
     logMessage("Import failed: " + error, "ERROR");
     statusBar()->showMessage("Import failed");
     QMessageBox::critical(this, "Import Error", error);

@@ -28,6 +28,14 @@ ImportPanel::ImportPanel(QWidget* parent)
     m_importBtn->setEnabled(false);
     groupLayout->addWidget(m_importBtn);
 
+    // Progress bar (indeterminate — hidden until import starts)
+    m_progressBar = new QProgressBar();
+    m_progressBar->setRange(0, 0);  // Indeterminate pulsing mode
+    m_progressBar->setTextVisible(false);
+    m_progressBar->setFixedHeight(6);
+    m_progressBar->hide();
+    groupLayout->addWidget(m_progressBar);
+
     // Info label
     m_infoLabel = new QLabel("No mesh loaded");
     m_infoLabel->setWordWrap(true);
@@ -54,6 +62,20 @@ void ImportPanel::setMeshInfo(int vertices, int faces, const QString& format) {
         QString("Vertices: %1\nFaces: %2\nFormat: %3")
             .arg(vertices).arg(faces).arg(format));
     m_infoLabel->setStyleSheet("color: #0a0;");
+}
+
+void ImportPanel::setImporting(bool importing) {
+    if (importing) {
+        m_progressBar->show();
+        m_importBtn->setEnabled(false);
+        m_browseBtn->setEnabled(false);
+        m_infoLabel->setText("Importing... (this may take a while for large files)");
+        m_infoLabel->setStyleSheet("color: #fa0;");
+    } else {
+        m_progressBar->hide();
+        m_browseBtn->setEnabled(true);
+        m_importBtn->setEnabled(!m_pathEdit->text().isEmpty());
+    }
 }
 
 void ImportPanel::onBrowse() {

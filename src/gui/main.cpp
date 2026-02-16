@@ -6,18 +6,26 @@
 
 #ifdef _WIN32
 #include <crtdbg.h>
+#include <signal.h>
 #endif
 
-// Custom message handler to suppress known Qt debug assertions that are
-// harmless but pop up modal dialogs (e.g., Format_Mono bitmap assert
-// in qpixmap_win.cpp when Qt renders platform icons on Windows).
-static void qtMessageHandler(QtMsgType type, const QMessageLogContext& ctx,
-                              const QString& msg) {
-    // Suppress the known harmless Format_Mono assertion from Qt's Windows pixmap code
-    if (type == QtFatalMsg && msg.contains("Format_Mono")) {
-        return;  // Ignore — this is a Qt internal debug check, not our bug
+#ifdef _DEBUG
+// CRT report hook: intercept and suppress known harmless Qt assertions.
+// Return TRUE to tell the CRT we handled it (prevents abort).
+static int crtReportHook(int reportType, char* message, int* /*returnValue*/) {
+    if (message && strstr(message, "Format_Mono")) {
+        return TRUE;  // Suppress — known harmless Qt6 debug assertion
     }
-    // Default behavior for everything else
+    return FALSE;  // Let other asserts through normally
+}
+#endif
+
+// Custom Qt message handler for the Qt assertion path.
+static void qtMessageHandler(QtMsgType type, const QMessageLogContext& /*ctx*/,
+                              const QString& msg) {
+    if (type == QtFatalMsg && msg.contains("Format_Mono")) {
+        return;  // Suppress — same assertion via Qt's own path
+    }
     if (type == QtFatalMsg) {
         fprintf(stderr, "Qt Fatal: %s\n", qPrintable(msg));
         abort();
@@ -27,13 +35,9 @@ static void qtMessageHandler(QtMsgType type, const QMessageLogContext& ctx,
 
 int main(int argc, char* argv[]) {
 #ifdef _DEBUG
-    // Suppress MSVC CRT debug assertion dialogs from Qt6 debug DLLs.
-    // Qt6Cored.dll triggers a harmless Format_Mono assert in qpixmap_win.cpp
-    // when rendering platform icons. Route asserts to stderr instead of popups.
-    _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
-    _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
-    _CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);
-    _CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
+    // Install CRT hook to suppress known harmless Qt6 debug assertions.
+    // The hook intercepts _CRT_ASSERT before the CRT can call abort().
+    _CrtSetReportHook(crtReportHook);
 #endif
 
     qInstallMessageHandler(qtMessageHandler);
@@ -105,8 +109,17 @@ int main(int argc, char* argv[]) {
         QTabBar::tab:selected { background: #444; color: #ccc; }
     )");
 
-    m2c::gui::MainWindow window;
-    window.show();
-
-    return app.exec();
+    int exitCode = 0;
+    try {
+        m2c::gui::MainWindow window;
+        window.show();
+        exitCode = app.exec();
+    } catch (const std::exception& e) {
+        fprintf(stderr, "Unhandled exception: %s\n", e.what());
+        exitCode = 1;
+    } catch (...) {
+        fprintf(stderr, "Unhandled unknown exception\n");
+        exitCode = 1;
+    }
+    return exitCode;
 }

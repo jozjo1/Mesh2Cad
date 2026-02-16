@@ -8,13 +8,19 @@ ImportWorker::ImportWorker(QObject* parent)
 {}
 
 void ImportWorker::importFile(const QString& filePath) {
-    m2c::MeshImporter importer;
-    auto result = importer.import(filePath.toStdString());
+    try {
+        m2c::MeshImporter importer;
+        auto result = importer.import(filePath.toStdString());
 
-    if (result.isOk()) {
-        emit importFinished(result.value());
-    } else {
-        emit importFailed(QString::fromStdString(result.error().message));
+        if (result.isOk()) {
+            emit importFinished(result.value());
+        } else {
+            emit importFailed(QString::fromStdString(result.error().message));
+        }
+    } catch (const std::exception& e) {
+        emit importFailed(QString("Import exception: %1").arg(e.what()));
+    } catch (...) {
+        emit importFailed("Import failed with unknown exception");
     }
 }
 
