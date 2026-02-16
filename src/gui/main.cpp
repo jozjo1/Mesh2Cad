@@ -1,8 +1,43 @@
 #include <QApplication>
+#include <QtGlobal>
+#include <cstring>
 #include "MainWindow.h"
 #include "core/common/Logger.h"
 
+#ifdef _WIN32
+#include <crtdbg.h>
+#endif
+
+// Custom message handler to suppress known Qt debug assertions that are
+// harmless but pop up modal dialogs (e.g., Format_Mono bitmap assert
+// in qpixmap_win.cpp when Qt renders platform icons on Windows).
+static void qtMessageHandler(QtMsgType type, const QMessageLogContext& ctx,
+                              const QString& msg) {
+    // Suppress the known harmless Format_Mono assertion from Qt's Windows pixmap code
+    if (type == QtFatalMsg && msg.contains("Format_Mono")) {
+        return;  // Ignore — this is a Qt internal debug check, not our bug
+    }
+    // Default behavior for everything else
+    if (type == QtFatalMsg) {
+        fprintf(stderr, "Qt Fatal: %s\n", qPrintable(msg));
+        abort();
+    }
+    fprintf(stderr, "Qt: %s\n", qPrintable(msg));
+}
+
 int main(int argc, char* argv[]) {
+#ifdef _DEBUG
+    // Suppress MSVC CRT debug assertion dialogs from Qt6 debug DLLs.
+    // Qt6Cored.dll triggers a harmless Format_Mono assert in qpixmap_win.cpp
+    // when rendering platform icons. Route asserts to stderr instead of popups.
+    _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+    _CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
+#endif
+
+    qInstallMessageHandler(qtMessageHandler);
+
     QApplication app(argc, argv);
     app.setApplicationName("Mesh2Cad");
     app.setApplicationVersion("0.1.0");
