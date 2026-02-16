@@ -1,0 +1,17 @@
+{
+  "name": "mesh2cad",
+  "version": "0.1.0",
+  "description": "Convert 3D mesh formats to parametric CAD STEP files",
+  "dependencies": [
+    "opencascade",
+    "assimp",
+    "eigen3",
+    "spdlog",
+    {
+      "name": "qtbase",
+      "default-features": false,
+      "features": ["widgets", "opengl", "gui", "concurrent"]
+    },
+    "gtest"
+  ]
+}
