@@ -1,17 +1,17 @@
 #include "core/pipeline/Pipeline.h"
 #include "core/common/Logger.h"
+#include "ParseHelpers.h"
 
 #include <iostream>
 #include <string>
-#include <cstring>
 
 void printUsage() {
     std::cout << "Mesh2Cad CLI - Mesh to CAD STEP Converter\n"
               << "Usage: mesh2cad_cli [options] <input_mesh> <output_step>\n\n"
               << "Options:\n"
               << "  -h, --help            Show this help message\n"
-              << "  --version             AP version: 203 or 214 (default: 214)\n"
-              << "  --units               Units: MM, IN, M (default: MM)\n"
+              << "  --version <203|214>   STEP AP version (default: 214)\n"
+              << "  --units <MM|IN|M>     Units (default: MM)\n"
               << "  --sewing-tolerance    Sewing tolerance in model units (default: 0.01)\n"
               << "  --ransac-threshold    RANSAC distance threshold (default: 0.5)\n"
               << "  --ransac-iterations   RANSAC max iterations (default: 10000)\n"
@@ -28,9 +28,18 @@ void printUsage() {
 }
 
 int main(int argc, char* argv[]) {
-    if (argc < 3) {
+    if (argc < 2) {
         printUsage();
         return 1;
+    }
+
+    // Check for --help before full parsing (allows "mesh2cad_cli --help")
+    for (int i = 1; i < argc; ++i) {
+        std::string arg = argv[i];
+        if (arg == "-h" || arg == "--help") {
+            printUsage();
+            return 0;
+        }
     }
 
     m2c::Logger::init();
@@ -49,23 +58,46 @@ int main(int argc, char* argv[]) {
             return 0;
         } else if (arg == "--version" && i + 1 < argc) {
             std::string ver = argv[++i];
-            config.exportCfg.stepVersion = (ver == "203") ?
-                m2c::ExportConfig::AP203 : m2c::ExportConfig::AP214;
+            if (ver == "203") {
+                config.exportCfg.stepVersion = m2c::ExportConfig::AP203;
+            } else if (ver == "214") {
+                config.exportCfg.stepVersion = m2c::ExportConfig::AP214;
+            } else {
+                std::cerr << "Error: --version must be 203 or 214, got '" << ver << "'\n";
+                return 1;
+            }
         } else if (arg == "--units" && i + 1 < argc) {
-            config.exportCfg.units = argv[++i];
+            std::string u = argv[++i];
+            if (u == "MM" || u == "mm" || u == "IN" || u == "in" ||
+                u == "INCH" || u == "inch" || u == "M" || u == "m") {
+                config.exportCfg.units = u;
+            } else {
+                std::cerr << "Error: --units must be MM, IN, or M, got '" << u << "'\n";
+                return 1;
+            }
         } else if (arg == "--sewing-tolerance" && i + 1 < argc) {
-            config.brep.sewingTolerance = std::stof(argv[++i]);
+            auto val = m2c::safeParseFloat(argv[++i], "--sewing-tolerance");
+            if (!val) return 1;
+            config.brep.sewingTolerance = *val;
         } else if (arg == "--ransac-threshold" && i + 1 < argc) {
-            config.detection.ransacDistanceThreshold = std::stof(argv[++i]);
+            auto val = m2c::safeParseFloat(argv[++i], "--ransac-threshold");
+            if (!val) return 1;
+            config.detection.ransacDistanceThreshold = *val;
         } else if (arg == "--ransac-iterations" && i + 1 < argc) {
-            config.detection.ransacMaxIterations = std::stoi(argv[++i]);
+            auto val = m2c::safeParseInt(argv[++i], "--ransac-iterations");
+            if (!val) return 1;
+            config.detection.ransacMaxIterations = *val;
         } else if (arg == "--min-inlier-ratio" && i + 1 < argc) {
-            config.detection.minInlierRatio = std::stof(argv[++i]);
+            auto val = m2c::safeParseFloat(argv[++i], "--min-inlier-ratio");
+            if (!val) return 1;
+            config.detection.minInlierRatio = *val;
         } else if (arg == "--smooth") {
             config.preprocess.smooth = true;
         } else if (arg == "--decimate" && i + 1 < argc) {
             config.preprocess.decimate = true;
-            config.preprocess.targetFaceRatio = std::stof(argv[++i]);
+            auto val = m2c::safeParseFloat(argv[++i], "--decimate");
+            if (!val) return 1;
+            config.preprocess.targetFaceRatio = *val;
         } else if (arg == "--no-detect-planes") {
             config.detection.detectPlanes = false;
         } else if (arg == "--no-detect-cylinders") {
@@ -78,10 +110,18 @@ int main(int argc, char* argv[]) {
             config.detection.detectTori = false;
         } else if (arg == "--verbose") {
             verbose = true;
+        } else if (arg[0] == '-') {
+            std::cerr << "Error: Unknown option '" << arg << "'\n";
+            printUsage();
+            return 1;
         } else if (inputPath.empty()) {
             inputPath = arg;
         } else if (outputPath.empty()) {
             outputPath = arg;
+        } else {
+            std::cerr << "Error: Unexpected argument '" << arg << "'\n";
+            printUsage();
+            return 1;
         }
     }
 

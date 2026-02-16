@@ -18,6 +18,7 @@ struct Error {
         SewingFailed,
         ValidationFailed,
         ExportFailed,
+        InvalidArgument,
         Cancelled,
         Unknown
     };

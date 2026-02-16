@@ -1,6 +1,8 @@
 #include "Pipeline.h"
 #include "common/Logger.h"
 
+#include <cassert>
+
 #include "mesh/MeshImporter.h"
 #include "mesh/MeshPreprocessor.h"
 #include "mesh/MeshAnalyzer.h"
@@ -191,6 +193,15 @@ Pipeline::Pipeline() {
     m_stages.push_back(std::make_unique<HealStage>());
     m_stages.push_back(std::make_unique<ValidateStage>());
     m_stages.push_back(std::make_unique<ExportStage>());
+
+    // Verify that vector indices match PipelineStageId enum ordinals.
+    // If a developer reorders push_backs or enum values, this will catch it.
+    assert(m_stages.size() == static_cast<size_t>(PipelineStageId::COUNT)
+           && "Stage count does not match PipelineStageId::COUNT");
+    for (size_t i = 0; i < m_stages.size(); ++i) {
+        assert(static_cast<int>(m_stages[i]->id()) == static_cast<int>(i)
+               && "Pipeline stage at wrong index - enum/push_back order mismatch");
+    }
 }
 
 void Pipeline::setConfig(const PipelineConfig& config) {
@@ -199,6 +210,15 @@ void Pipeline::setConfig(const PipelineConfig& config) {
 
 Result<void> Pipeline::run(PipelineStageId from, PipelineStageId to) {
     m_cancelRequested = false;
+
+    // Validate stage range
+    if (static_cast<int>(from) > static_cast<int>(to)) {
+        return Result<void>::failure(
+            {Error::Code::InvalidArgument,
+             "Invalid pipeline range: '" + std::string(stageName(from)) +
+             "' must not be after '" + std::string(stageName(to)) + "'",
+             ""});
+    }
 
     int fromIdx = static_cast<int>(from);
     int toIdx = static_cast<int>(to);
